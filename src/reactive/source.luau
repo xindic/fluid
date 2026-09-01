@@ -29,4 +29,4 @@ local function source<T>(initial_value: T): types.Source<T>
 	end
 end
 
-return source :: (<T>(value: T) -> types.Source<T>) & (<T>() -> types.Source<T>)
+return source :: <T>(value: T) -> types.Source<T>
