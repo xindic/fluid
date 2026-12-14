@@ -161,7 +161,7 @@ local function tests()
 				CHECK(seen == nil)
 				src(function(current)
 					current.a = 1
-					return nil
+					return current
 				end)
 				CHECK(src() == t)
 				CHECK(seen == 1)
@@ -187,24 +187,38 @@ local function tests()
 			end
 
 			do
-				CASE("updater returning nil on a non-table errors")
-				local src = fluid.source(1)
+				CASE("updater returning nil sets nil")
+				local src = fluid.source(1 :: number?)
 
-				local ok = pcall(src, function()
+				local count = 0
+				fluid.effect(function()
+					src()
+					count += 1
+				end)
+
+				src(function()
 					return nil
 				end)
-				CHECK(not ok)
-				CHECK(src() == 1)
+				CHECK(src() == nil)
+				CHECK(count == 2)
 			end
 
 			do
-				CASE("updater changing a frozen table in place errors")
-				local src = fluid.source(table.freeze({}))
+				CASE("updater returning the same frozen table does not notify")
+				local t = table.freeze({})
+				local src = fluid.source(t)
 
-				local ok = pcall(src, function()
-					return nil
+				local count = 0
+				fluid.effect(function()
+					src()
+					count += 1
 				end)
-				CHECK(not ok)
+
+				src(function(current)
+					return current
+				end)
+				CHECK(src() == t)
+				CHECK(count == 1)
 			end
 
 			do

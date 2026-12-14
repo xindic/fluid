@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.19
+
+### Changed
+
+- `source` updaters always return the value to set: returning nil sets nil (no longer an error), and changing a table in place now ends with `return t` (returning the same unfrozen table notifies; the same frozen table does not)
+- `Source<T>` is now `(...(T | (current: T) -> T)) -> T`, so updater return values are type-checked
+
 ## 0.7.18
 
 ### Added
