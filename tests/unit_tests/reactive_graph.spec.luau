@@ -125,6 +125,94 @@ local function tests()
 				src(b)
 				CHECK(count == 2)
 			end
+
+			do
+				CASE("updater replaces with its return value")
+				local src = fluid.source(1)
+
+				local count = 0
+				fluid.effect(function()
+					src()
+					count += 1
+				end)
+
+				CHECK(src(function(n: number)
+					return n + 1
+				end) == 2)
+				CHECK(src() == 2)
+				CHECK(count == 2)
+
+				src(function(n: number)
+					return n
+				end)
+				CHECK(count == 2)
+			end
+
+			do
+				CASE("updater changing a table in place notifies")
+				local t = {} :: { [string]: number }
+				local src = fluid.source(t)
+
+				local seen: number? = nil
+				fluid.effect(function()
+					seen = src().a
+				end)
+
+				CHECK(seen == nil)
+				src(function(current)
+					current.a = 1
+					return nil
+				end)
+				CHECK(src() == t)
+				CHECK(seen == 1)
+			end
+
+			do
+				CASE("updater runs untracked")
+				local a = fluid.source(0)
+				local b = fluid.source(0)
+
+				local count = 0
+				fluid.effect(function()
+					count += 1
+					a(function()
+						return b() + 1
+					end)
+				end)
+
+				CHECK(count == 1)
+				b(5)
+				CHECK(count == 1)
+				CHECK(a() == 1)
+			end
+
+			do
+				CASE("updater returning nil on a non-table errors")
+				local src = fluid.source(1)
+
+				local ok = pcall(src, function()
+					return nil
+				end)
+				CHECK(not ok)
+				CHECK(src() == 1)
+			end
+
+			do
+				CASE("updater changing a frozen table in place errors")
+				local src = fluid.source(table.freeze({}))
+
+				local ok = pcall(src, function()
+					return nil
+				end)
+				CHECK(not ok)
+			end
+
+			do
+				CASE("setting nil directly still works")
+				local src = fluid.source(1 :: number?)
+				src(nil)
+				CHECK(src() == nil)
+			end
 		end)
 	)
 

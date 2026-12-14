@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.18
+
+### Added
+
+- `source` updater: `src(function(current) ... end)` runs untracked and sets the returned value; returning nothing after changing a table in place notifies dependents (no clone needed). Errors when an updater returns nil for a non-table or for a frozen table; set nil with `src(nil)`
+
+### Changed
+
+- `Source<T>` is now `(...(T | (current: T) -> any)) -> T`. A function passed to a source is treated as an updater, so to store a function, wrap it: `src(function() return fn end)`
+
 ## 0.7.17
 
 ### Added
