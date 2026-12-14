@@ -365,7 +365,6 @@ local function tests()
 		end)
 	)
 
-
 	TEST(
 		"batch",
 		wrap_root(function()
@@ -541,7 +540,6 @@ local function tests()
 			end
 		end)
 	)
-
 
 	TEST(
 		"async",
@@ -1394,6 +1392,293 @@ local function tests()
 			end
 		end)
 	)
+
+	TEST(
+		"dependency tracking",
+		wrap_root(function()
+			do
+				CASE("clean derive keeps its dependents after a no-op rerun")
+
+				local a = fluid.source(1)
+				local b = fluid.source(0)
+				local c = fluid.source(0)
+				local abs = fluid.derive(function()
+					return math.abs(a())
+				end)
+				local total = fluid.derive(function()
+					return abs() * 10 + c()
+				end)
+				local seen = 0
+
+				fluid.effect(function()
+					b()
+					seen = total()
+				end)
+
+				fluid.batch(function()
+					a(-1)
+					b(1)
+				end)
+				c(7)
+
+				CHECK(seen == 17)
+			end
+
+			do
+				CASE("dependencies follow the latest read order")
+
+				local flag = fluid.source(true)
+				local x = fluid.source(1)
+				local y = fluid.source(2)
+				local runs = 0
+
+				fluid.effect(function()
+					runs += 1
+					if flag() then
+						x()
+					else
+						y()
+					end
+				end)
+
+				flag(false)
+				local after_switch = runs
+
+				x(10)
+				CHECK(runs == after_switch)
+
+				y(20)
+				CHECK(runs == after_switch + 1)
+
+				flag(true)
+				y(30)
+				CHECK(runs == after_switch + 2)
+
+				x(11)
+				CHECK(runs == after_switch + 3)
+			end
+
+			do
+				CASE("a failing cleanup does not stop the others")
+
+				local ran = 0
+				local warnings = 0
+				local logging = require("../../src/logging")
+				local previous = logging.__warn_facade
+				logging.__warn_facade = function()
+					warnings += 1
+				end
+
+				local destroy = fluid.root(function()
+					fluid.cleanup(function()
+						ran += 1
+					end)
+					fluid.cleanup(function()
+						error("boom")
+					end)
+					fluid.cleanup(function()
+						ran += 1
+					end)
+				end)
+				destroy()
+
+				logging.__warn_facade = previous
+
+				CHECK(ran == 2)
+				CHECK(warnings == 1)
+			end
+		end)
+	)
+
+	TEST("cleanup order", function()
+		do
+			CASE("children unwind before their owner, newest first")
+
+			local order = {}
+			local function log(name: string)
+				return function()
+					table.insert(order, name)
+				end
+			end
+
+			local destroy = fluid.root(function()
+				fluid.cleanup(log("root first"))
+
+				fluid.root(function()
+					fluid.cleanup(log("child a"))
+				end)
+
+				fluid.root(function()
+					fluid.cleanup(log("child b"))
+				end)
+
+				fluid.cleanup(log("root second"))
+			end)
+			destroy()
+
+			CHECK(table.concat(order, ",") == "child b,child a,root second,root first")
+		end
+
+		do
+			CASE("an effect rerun tears down its children before its own cleanups")
+
+			local order = {}
+			local src = fluid.source(0)
+
+			local destroy = fluid.root(function()
+				fluid.effect(function()
+					src()
+					fluid.cleanup(function()
+						table.insert(order, "effect")
+					end)
+
+					fluid.root(function()
+						fluid.cleanup(function()
+							table.insert(order, "child")
+						end)
+					end)
+				end)
+			end)
+
+			src(1)
+			CHECK(table.concat(order, ",") == "child,effect")
+
+			destroy()
+		end
+
+		do
+			CASE("reads inside a cleanup don't subscribe the scope tearing down")
+
+			local trigger = fluid.source(0)
+			local unrelated = fluid.source(0)
+			local runs = 0
+			local destroy_branch: (() -> ())? = nil
+
+			-- like show/switch: the effect destroys the previous branch while it runs
+			local branch_root = fluid.root(function()
+				destroy_branch = fluid.root(function()
+					fluid.cleanup(function()
+						unrelated()
+					end)
+				end)
+			end)
+
+			local destroy = fluid.root(function()
+				fluid.effect(function()
+					runs += 1
+					if trigger() == 1 and destroy_branch then
+						destroy_branch()
+						destroy_branch = nil
+					end
+				end)
+			end)
+
+			trigger(1)
+			local after_teardown = runs
+
+			unrelated(1)
+			CHECK(runs == after_teardown)
+
+			destroy()
+			branch_root()
+		end
+	end)
+
+	TEST(
+		"context",
+		wrap_root(function()
+			do
+				CASE("falls back to the default outside a provider")
+
+				local theme = fluid.context("light")
+				CHECK(theme() == "light")
+			end
+
+			do
+				CASE("nested providers shadow outer ones, including inside effects")
+
+				local theme = fluid.context("light")
+				local inner_seen, effect_seen, outer_seen
+
+				theme("dark", function()
+					theme("neon", function()
+						inner_seen = theme()
+					end)
+
+					fluid.effect(function()
+						effect_seen = theme()
+					end)
+
+					outer_seen = theme()
+				end)
+
+				CHECK(inner_seen == "neon")
+				CHECK(effect_seen == "dark")
+				CHECK(outer_seen == "dark")
+			end
+
+			do
+				CASE("nil can be provided and errors without a default")
+
+				local user = fluid.context()
+				local seen = true :: unknown
+
+				user(nil, function()
+					seen = user()
+				end)
+
+				CHECK(seen == nil)
+				CHECK(pcall(user) == false)
+			end
+
+			do
+				CASE("returns the component's result")
+
+				local size = fluid.context(1)
+				CHECK(size(4, function()
+					return size() * 2
+				end) == 8)
+			end
+		end)
+	)
+
+	TEST("scope helpers", function()
+		do
+			CASE("in_scope reports whether a scope is active")
+
+			CHECK(fluid.in_scope() == false)
+
+			local inside = false
+			local destroy = fluid.root(function()
+				inside = fluid.in_scope()
+			end)
+			destroy()
+
+			CHECK(inside)
+		end
+
+		do
+			CASE("flush runs deferred nodes now")
+
+			local src = fluid.source(1)
+			local seen = 0
+
+			local destroy = fluid.root(function()
+				fluid.deferred(function()
+					seen = src()
+				end)
+			end)
+
+			fluid.flush()
+			CHECK(seen == 1)
+
+			src(5)
+			fluid.flush()
+			CHECK(seen == 5)
+
+			destroy()
+		end
+	end)
 end
 
 return tests

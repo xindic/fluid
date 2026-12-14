@@ -259,15 +259,18 @@ export type function PropertiesFor(class: type): type
 		properties:setproperty(property.key, property.value)
 	end
 
-	local function_returns_child = types.newfunction()
-	local child_only_union = types.unionof(function_returns_child, instance)
+	-- luau indexers are invariant and type functions can't build read-only ones yet, so a
+	-- { Frame } from for_keys/for_values only fits an { any } array. TODO(xindic): use
+	-- setreadindexer once luau supports it (luau-lang/luau#2637)
+	local reactive_child = types.newfunction()
+	local child_array = types.newtable(nil, { index = types.number, readresult = types.any, writeresult = types.any })
+	reactive_child:setreturns({ types.optional(types.unionof(instance, child_array, reactive_child)) })
 
 	local nested_children = types.newtable()
+	local child_only_union = types.unionof(reactive_child, instance)
 	local nested_child_union = types.unionof(child_only_union, nested_children)
 
 	nested_children:setindexer(types.number, nested_child_union)
-
-	function_returns_child:setreturns({ nested_child_union })
 
 	local full_union = types.unionof(child_only_union, Action, properties)
 

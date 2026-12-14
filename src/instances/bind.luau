@@ -5,31 +5,25 @@ local types = require("../reactive/types")
 
 type Result = Instance | { Result } | () -> Result
 
-type PropertyBinding =
-	{
-		kind: "static",
-		value: any,
-	}
-	| {
-		kind: "reactive",
-		value: types.Readable<any>,
-	}
-
-type EventBinding = {
-	name: string,
-	callback: any,
-}
 type ChildBinding = Instance | (() -> Result)
 
+-- values are stored raw; functions bind reactively, anything else is set once
 type PendingBindings = {
-	properties: { [string]: PropertyBinding },
+	properties: { [string]: any },
 	children: { ChildBinding },
 
-	events: { EventBinding },
+	event_names: { string },
+	event_callbacks: { any },
 	actions: { action.Identity },
 
-	parent: PropertyBinding?,
+	parent: any,
+	has_parent: boolean,
 }
+
+local pending_pool: { PendingBindings } = {}
+
+-- per class, true when the member is a signal; lets repeat binds skip the pcall'd lookup
+local member_is_event: { [string]: { [string]: boolean } } = {}
 
 local function get_property(inst: Instance, property: string): any
 	return (inst :: any)[property]
@@ -136,18 +130,30 @@ local function bind_reactive_child(inst: Instance, func: () -> Result)
 	graph.evaluate_node(property_node)
 end
 
-local function get_member(inst: Instance, name: string): any
-	local success, member = pcall(get_property, inst, name)
-
-	if not success then
-		error(`Property or event {name} does not exist on {inst.ClassName}`, 3)
+local function is_event(inst: Instance, class_members: { [string]: boolean }, name: string): boolean
+	local cached = class_members[name]
+	if cached ~= nil then
+		return cached
 	end
 
-	return member
+	local success, member = pcall(get_property, inst, name)
+	if not success then
+		error(`Property or event {name} does not exist on {inst.ClassName}`, 4)
+	end
+
+	local event = typeof(member) == "RBXScriptSignal"
+	class_members[name] = event
+
+	return event
 end
 
-local function process_props(inst: Instance, props: { [any]: any }, pending: PendingBindings)
-	local nested_props: { { [any]: any } } = {}
+local function process_props(
+	inst: Instance,
+	class_members: { [string]: boolean },
+	props: { [any]: any },
+	pending: PendingBindings
+)
+	local nested_props: { { [any]: any } }? = nil
 
 	for key, value in props do
 		local key_type = type(key)
@@ -156,25 +162,19 @@ local function process_props(inst: Instance, props: { [any]: any }, pending: Pen
 			local name = key
 
 			if name == "Parent" then
-				pending.parent = if type(value) == "function"
-					then { kind = "reactive", value = value }
-					else { kind = "static", value = value }
+				pending.parent = value
+				pending.has_parent = true
 				continue
 			end
 
-			local member = get_member(inst, name)
-
-			if typeof(member) == "RBXScriptSignal" then
+			if is_event(inst, class_members, name) then
 				assert(type(value) == "function", `Event {name} on {inst.ClassName} requires a callback`)
 
-				table.insert(pending.events, {
-					name = name,
-					callback = value,
-				})
+				local events = pending.event_names
+				events[#events + 1] = name
+				pending.event_callbacks[#events] = value
 			else
-				pending.properties[name] = if type(value) == "function"
-					then { kind = "reactive", value = value }
-					else { kind = "static", value = value }
+				pending.properties[name] = value
 			end
 
 			continue
@@ -184,7 +184,11 @@ local function process_props(inst: Instance, props: { [any]: any }, pending: Pen
 			if action.is_action(value) then
 				table.insert(pending.actions, value)
 			elseif type(value) == "table" then
-				table.insert(nested_props, value)
+				if nested_props then
+					table.insert(nested_props, value)
+				else
+					nested_props = { value }
+				end
 			elseif type(value) == "function" or typeof(value) == "Instance" then
 				table.insert(pending.children, value)
 			end
@@ -197,34 +201,56 @@ local function process_props(inst: Instance, props: { [any]: any }, pending: Pen
 		end
 	end
 
-	for index = 1, #nested_props do
-		process_props(inst, nested_props[index], pending)
+	if nested_props then
+		for index = 1, #nested_props do
+			process_props(inst, class_members, nested_props[index], pending)
+		end
 	end
 end
 
-local function bind<T>(inst: Instance & T, props: properties.PropertiesFor<T>)
-	local pending: PendingBindings = {
+local function take_pending(): PendingBindings
+	local pending = table.remove(pending_pool)
+	if pending then
+		return pending
+	end
+
+	return {
 		properties = {},
 		children = {},
 
-		events = {},
+		event_names = {},
+		event_callbacks = {},
 		actions = {},
 
 		parent = nil,
+		has_parent = false,
 	}
+end
 
-	process_props(inst, props, pending)
+local function release_pending(pending: PendingBindings)
+	table.clear(pending.properties)
+	table.clear(pending.children)
+	table.clear(pending.event_names)
+	table.clear(pending.event_callbacks)
+	table.clear(pending.actions)
+	pending.parent = nil
+	pending.has_parent = false
 
-	for name, binding in pending.properties do
-		if binding.kind == "reactive" then
-			bind_property(inst, name, binding.value)
+	table.insert(pending_pool, pending)
+end
+
+local function apply_pending(inst: Instance, pending: PendingBindings)
+	for name, value in pending.properties do
+		if type(value) == "function" then
+			bind_property(inst, name, value)
 		else
-			inst[name] = binding.value
+			(inst :: any)[name] = value
 		end
 	end
 
-	for index = 1, #pending.children do
-		local child = pending.children[index]
+	local children = pending.children
+	for index = 1, #children do
+		local child = children[index]
 
 		if typeof(child) == "Instance" then
 			child.Parent = inst
@@ -233,23 +259,42 @@ local function bind<T>(inst: Instance & T, props: properties.PropertiesFor<T>)
 		end
 	end
 
-	local parent = pending.parent
-	if parent ~= nil then
-		if parent.kind == "reactive" then
-			bind_property(inst, "Parent", parent.value)
+	if pending.has_parent then
+		local parent = pending.parent
+
+		if type(parent) == "function" then
+			bind_property(inst, "Parent", parent)
 		else
-			inst.Parent = parent.value
+			inst.Parent = parent
 		end
 	end
 
-	for index = 1, #pending.events do
-		local event = pending.events[index]
-		bind_event(inst, event.name, event.callback)
+	local event_names = pending.event_names
+	local event_callbacks = pending.event_callbacks
+	for index = 1, #event_names do
+		bind_event(inst, event_names[index], event_callbacks[index])
 	end
 
-	for index = 1, #pending.actions do
-		pending.actions[index].callback(inst)
+	local actions = pending.actions
+	for index = 1, #actions do
+		actions[index].callback(inst)
 	end
+end
+
+local function bind<T>(inst: Instance & T, props: properties.PropertiesFor<T>)
+	-- mock tables in tests have no ClassName, so they skip the cache
+	local class_name: string? = (inst :: any).ClassName
+	local class_members = if class_name then member_is_event[class_name] else {}
+	if not class_members then
+		class_members = {}
+		member_is_event[class_name :: string] = class_members
+	end
+
+	-- a prop error drops this buffer instead of returning it, so the pool never sees a half-filled one
+	local pending = take_pending()
+	process_props(inst, class_members, props :: any, pending)
+	apply_pending(inst, pending)
+	release_pending(pending)
 
 	return inst
 end

@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.17
+
+### Added
+
+- `fluid.context(default?)`: values passed down through scopes, provided with `ctx(value, component)` and read with `ctx()`
+- `fluid.flush()` runs pending deferred nodes immediately
+- `fluid.in_scope()` reports whether a fluid scope is active
+- `fluid.strict` flag (same shape as `vide.strict`): yield checks, on in Studio and off in live games by default
+- InputActionLabel, Path3D and ViewportCamera instances (upstream)
+
+### Changed
+
+- `Source<T>` is now `(...T) -> T` (upstream), fixing false errors with optional sources
+- `PropertiesFor` reactive children may return nil and arrays of Instance subtypes, so `show`/`for_values`/`for_keys` results and `() -> { Frame }` type-check without casts; non-child returns like `() -> number` are still rejected
+- Reactive graph rewrite: dependency edges are reused between runs, children unlink in O(1), and child/cleanup lists are allocated lazily (2–4x faster updates and creation)
+- `bind` pools its scratch buffers and caches member lookups per class (static `create` ~30% faster)
+- A cleanup that errors is warned about and the remaining cleanups still run
+- Teardown unwinds like a stack: children are destroyed before their owner's cleanups, and cleanups and siblings run newest-first (was owner-first, oldest-first)
+- One failing deferred node no longer stops the rest of the flush
+- `untrack` restores the scope even when its callback errors
+
+### Fixed
+
+- Effects could keep a stale value when a derive re-ran without changing, because the dependency edge was dropped
+- Exceptions print their trace through `tostring`
+- Cleanups run untracked, so a source read during teardown inside an effect (e.g. `show` switching branches) no longer subscribes that effect
+
 ## 0.7.0
 
 ### Changed

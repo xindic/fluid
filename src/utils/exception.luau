@@ -27,6 +27,9 @@ export type UncaughtException = {
 export type Identity = FluidException | YieldException | InvokedException | UncaughtException
 
 local symbol = {}
+symbol.__tostring = function(self: Identity): string
+	return self.trace
+end
 
 local exception = {}
 

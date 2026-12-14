@@ -4,10 +4,12 @@ local async = require("@self/reactive/async")
 local bind = require("@self/instances/bind")
 local changed = require("@self/instances/changed")
 local cleanup = require("@self/reactive/cleanup")
+local context = require("@self/reactive/context")
 local create = require("@self/instances/create")
 local deferred = require("@self/reactive/deferred")
 local derive = require("@self/reactive/derive")
 local effect = require("@self/reactive/effect")
+local flags = require("@self/flags")
 local for_keys = require("@self/instances/for_keys")
 local for_values = require("@self/instances/for_values")
 local graph = require("@self/reactive/graph")
@@ -33,6 +35,7 @@ export type Source<T> = types.Source<T>
 export type Action = action.Identity
 export type PropertiesFor<T> = create.PropertiesFor<T>
 export type Animatable = anim_values.Animatable
+export type Context<T> = context.Context<T>
 
 local scheduler_thread: thread? = nil
 
@@ -94,6 +97,16 @@ fluid.switch = switch
 fluid.show_delay = show_delay
 fluid.switch_delay = switch_delay
 fluid.batch = graph.batch
+fluid.context = context
+
+-- runs pending deferred nodes now instead of waiting for the next frame
+fluid.flush = function()
+	graph.flush_deferred_nodes()
+end
+
+fluid.in_scope = function(): boolean
+	return graph.get_scope() ~= nil
+end
 
 -- Animation
 fluid.lerp = lerp.create
@@ -115,5 +128,27 @@ fluid.provide_scheduler = function(): (delta_time: number) -> ()
 end
 
 fluid.__SCHEDULER_INTERFACE = scheduler
+
+-- yield checks; defaults on in studio and off in live games. `fluid.strict = false` to turn off
+fluid.strict = (nil :: any) :: boolean
+
+setmetatable(fluid :: any, {
+	__index = function(_, key: unknown): any
+		if key == "strict" then
+			return flags.strict
+		end
+
+		error(`{tostring(key)} is not a valid member of fluid`, 2)
+	end,
+
+	__newindex = function(_, key: unknown, value: unknown)
+		if key ~= "strict" then
+			error(`{tostring(key)} is not a valid member of fluid`, 2)
+		end
+
+		assert(type(value) == "boolean", "fluid.strict must be a boolean")
+		flags.strict = value
+	end,
+})
 
 return fluid

@@ -13,6 +13,9 @@ function tests.fuzz()
 end
 
 function tests.unit_tests()
+	-- the yield tests rely on strict checks, so pin it rather than trust the default
+	require("@src/").strict = true
+
 	require("@self/unit_tests/logging.spec")
 	call_tests(require("@self/unit_tests/reactive_graph.spec"))
 	require("@self/unit_tests/scheduler.spec")

@@ -1,6 +1,6 @@
 [package]
 name = "xindic/fluid"
-version = "0.7.15"
+version = "0.7.17"
 registry = "https://github.com/UpliftGames/wally-index"
 license = "MIT"
 
